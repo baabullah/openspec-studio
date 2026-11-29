@@ -47,8 +47,8 @@ folder under `openspec/changes/<name>/` with planning documents (**artifacts**):
 
 A human reviews and refines these, then the agent **applies** the change (implements the tasks), the delta specs are
 **synced** into the main specs under `openspec/specs/`, and the change is **archived** to `openspec/changes/archive/`.
-Without Studio, all of this happens through slash commands typed into an agent's terminal (`/opsx:propose`,
-`/opsx:apply`, …).
+Without Studio, all of this happens through slash commands typed into an agent's terminal (`/openspec-propose`,
+`/openspec-apply-change`, …).
 
 ### What Studio adds
 - **Buttons instead of commands.** Every lifecycle step is a button; Studio knows each agent's command syntax.
@@ -96,7 +96,7 @@ Browser (React) ⇄ WebSocket/REST ⇄ Node server ⇄ ACP over stdio ⇄ agent 
 ---
 
 ## Quick start
-You need **Node.js ≥ 22.13** (Studio uses the built-in `node:sqlite`) and git.
+You need **Node.js ≥ 22.20** (required by OpenSpec 2.x) and git.
 
 ```bash
 # 1. OpenSpec CLI
@@ -178,10 +178,14 @@ dot marks repos where an agent is connected. Studio remembers the last repo and 
 
 ### 3. Initialize OpenSpec (once per repo)
 If the repo has no `openspec/` folder, the middle pane shows *"Set up OpenSpec in this repo"*. Choose the agent you will
-use (CodeBuddy, Claude Code, Codex) and click **Initialize OpenSpec**. This runs `openspec init --tools <agent>`, which
-creates `openspec/` and installs the workflow commands/skills for that agent. Nothing else in the repo changes. The
+use (CodeBuddy, Claude Code, Codex) and click **Initialize OpenSpec**. This runs `openspec init --tools <agent> --scope project`, which
+creates `openspec/` and installs shared workflow skills in `.agents/skills/` (with agent-specific links where needed). The
 command's output appears in the agent panel. If an agent session was already running, Studio starts a fresh one so the
-agent picks up the new commands.
+agent picks up the new skills.
+
+Studio checks the installed CLI before initializing: older OpenSpec versions that do not support `--scope` receive
+`openspec init --tools <agent>` instead. For existing repos, Studio uses legacy `/opsx:*` or `/opsx-*` commands when
+those are installed, and OpenSpec 2.x skill names when shared skills are installed.
 
 ### 4. Connect the agent
 In the right panel, pick the agent from the dropdown next to its name, then click **Connect**. The badge goes
@@ -320,7 +324,7 @@ header shows the total. A new comment is a **Draft**: you can edit (✎) or dele
 ### Sending a review round
 **Send review (N)** sends all drafts at once (connecting the agent if needed). Studio:
 1. takes a snapshot of every artifact of the change,
-2. sends the agent one structured prompt: the agent's update command (e.g. `/opsx:update <change>`) followed by every
+2. sends the agent one structured prompt: the agent's update command (e.g. `/openspec-update-change <change>`) followed by every
    comment with its id, kind, file, heading path, approximate line, quote and note, plus rules (edit only what the
    feedback targets, keep the artifacts coherent, write no code, leave approved parts alone),
 3. asks the agent to end its reply with a `review-result` block giving a verdict and a short note for every id.
@@ -415,7 +419,7 @@ Archiving on the branch, before merging, puts the code and the main spec update 
 the same main spec conflict in `openspec/specs/` at archive time, so archive last, after rebasing.
 
 What to commit: `openspec/specs/`, the change folders (`openspec/changes/<change>/`) and `openspec/changes/archive/`;
-the workflow files `openspec init` installs for your agent (e.g. `.claude/commands/opsx/`) so teammates get the same
+the shared workflow skills `openspec init` installs (e.g. `.agents/skills/`) so teammates get the same
 commands; `.studio-review.json` if you keep the review history in the repo (see above). Not `~/.openspec-studio`, which
 lives outside the repo anyway, nor your agent's local settings (e.g. `.claude/settings.local.json`).
 
@@ -543,25 +547,24 @@ All optional, as environment variables:
 ## Agents
 | id | how it runs | login | OpenSpec invocation |
 |---|---|---|---|
-| codebuddy | `codebuddy --acp` | run `codebuddy` once and sign in | `/opsx:<cmd>` |
-| claude | `npx @agentclientprotocol/claude-agent-acp` | sign in to Claude Code (`claude`), or set `ANTHROPIC_API_KEY` | `/opsx:<cmd>` |
+| codebuddy | `codebuddy --acp` | run `codebuddy` once and sign in | `/openspec-<skill>` |
+| claude | `npx @agentclientprotocol/claude-agent-acp` | sign in to Claude Code (`claude`), or set `ANTHROPIC_API_KEY` | `/openspec-<skill>` |
 | codex | `npx @agentclientprotocol/codex-acp` | `codex login`, or set `OPENAI_API_KEY` | `$openspec-<skill>` |
-| opencode | `opencode acp` | `opencode auth login` if your provider needs a key. Pick the model (e.g. `opencode/big-pickle`) in the agent panel | `/opsx-<cmd>` |
+| opencode | `opencode acp` | `opencode auth login` if your provider needs a key. Pick the model (e.g. `opencode/big-pickle`) in the agent panel | `/openspec-<skill>` |
 
 The Claude and Codex adapters are downloaded by `npx` the first time you connect, so that first start takes a while.
-opencode is started from your own install (`opencode` on the PATH). Its commands are dashed, `/opsx-<cmd>`, and its
-model is one of the options in the agent panel, the same as CodeBuddy's.
+opencode is started from your own install (`opencode` on the PATH). Its model is one of the options in the agent panel, the same as CodeBuddy's.
 
 How the buttons map to OpenSpec workflows:
 
-| button | workflow | slash style (CodeBuddy, Claude) | skill style (Codex) |
+| button | workflow | slash style (CodeBuddy, Claude, opencode) | skill style (Codex) |
 |---|---|---|---|
-| New change → **Propose** | propose | `/opsx:propose <text>` | `$openspec-propose <text>` |
-| New change → **Explore**, ⋯ **Explore with agent** | explore | `/opsx:explore <text>` | `$openspec-explore <text>` |
-| **Continue** (Drafting), ⋯ **Check coherence**, **Send review** | update | `/opsx:update <change> …` | `$openspec-update-change <change> …` |
-| **Build it**, **Continue** (Building), ⋯ **Build (apply)** | apply | `/opsx:apply <change>` | `$openspec-apply-change <change>` |
-| ⋯ **Sync specs** | sync | `/opsx:sync <change>` | `$openspec-sync-specs <change>` |
-| **Archive** | archive | `/opsx:archive <change>` | `$openspec-archive-change <change>` |
+| New change → **Propose** | propose | `/openspec-propose <text>` | `$openspec-propose <text>` |
+| New change → **Explore**, ⋯ **Explore with agent** | explore | `/openspec-explore <text>` | `$openspec-explore <text>` |
+| **Continue** (Drafting), ⋯ **Check coherence**, **Send review** | update | `/openspec-update-change <change> …` | `$openspec-update-change <change> …` |
+| **Build it**, **Continue** (Building), ⋯ **Build (apply)** | apply | `/openspec-apply-change <change>` | `$openspec-apply-change <change>` |
+| ⋯ **Sync specs** | sync | `/openspec-sync-specs <change>` | `$openspec-sync-specs <change>` |
+| **Archive** | archive | `/openspec-archive-change <change>` | `$openspec-archive-change <change>` |
 
 Add or override agents in `~/.openspec-studio/agents.json`:
 ```json

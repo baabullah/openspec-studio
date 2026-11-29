@@ -8,8 +8,8 @@
 // main spec and one active change ("add-hello-endpoint") whose proposal, design,
 // delta spec and tasks are all written, so it opens in Studio's "In review"
 // stage right away, and whose three tasks the agent can really implement.
-// --tools also runs `openspec init --tools <agent>`, which installs the /opsx
-// workflow commands so "Send review", "Build it" etc. work with that agent
+// --tools also runs `openspec init --tools <agent>`, installing the agent's
+// workflow files so "Send review", "Build it" etc. work with that agent
 // (without it, Studio's own "Initialize OpenSpec" screen is skipped, because
 // openspec/ already exists). Add <folder> in Studio with "Add folder…".
 // Run it again to reset the demo.
@@ -158,7 +158,10 @@ for (const [rel, text] of Object.entries(files)) {
 
 if (tools) {
   // npm CLIs are .cmd shims on Windows, which need a shell to start
-  const r = spawnSync(process.env.OPENSPEC_BIN || 'openspec', ['init', '--tools', tools, '--no-animation', process.platform === 'win32' ? `"${repo}"` : repo], {
+  const bin = process.env.OPENSPEC_BIN || 'openspec';
+  const help = spawnSync(bin, ['init', '--help'], { cwd: repo, encoding: 'utf8', shell: process.platform === 'win32' });
+  const scope = help.status === 0 && help.stdout.includes('--scope') ? ['--scope', 'project'] : [];
+  const r = spawnSync(bin, ['init', '--tools', tools, ...scope, '--no-animation', process.platform === 'win32' ? `"${repo}"` : repo], {
     cwd: repo, stdio: 'inherit', shell: process.platform === 'win32', env: { ...process.env, OPENSPEC_TELEMETRY: process.env.OPENSPEC_TELEMETRY ?? '0' },
   });
   if (r.status !== 0) { console.error('openspec init failed (is the OpenSpec CLI installed? npm i -g @fission-ai/openspec)'); process.exit(1); }

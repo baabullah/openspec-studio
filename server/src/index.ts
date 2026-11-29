@@ -245,7 +245,7 @@ app.post('/api/action', async (c) => {
   // a new lifecycle step supersedes a review that is waiting for Continue
   const open = rounds.running(repo);
   if (open && closeRound(repo, abs, open.change)) reviewChanged(repo, open.change);
-  s.prompt(s.agent.command(action, args), label).catch(() => {});
+  s.prompt(s.agent.command(action, args, abs), label).catch(() => {});
   return c.json({ ok: true });
 });
 

@@ -132,7 +132,7 @@ export function AgentPanel() {
             <Plug size={22} className="text-muted" />
             <div className="text-[13px] text-fg-2">
               {session?.status === 'error' ? 'The agent could not start.' : `Connect ${agentLabel} to work on this repo.`}
-              {!hasOpenSpec && <div className="mt-1 text-xs text-muted">Tip: initialize OpenSpec first so the agent gets the workflow commands.</div>}
+              {!hasOpenSpec && <div className="mt-1 text-xs text-muted">Tip: initialize OpenSpec first so the agent gets the workflow skills.</div>}
             </div>
             <div className="flex gap-2">
               <Button variant="primary" size="lg" onClick={() => startAgent(true)}><Plug size={15} /> Connect</Button>

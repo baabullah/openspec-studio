@@ -12,7 +12,7 @@ const quoteBlock = (s: string) => s.split('\n').map((l) => `  > ${l}`).join('\n'
 
 /**
  * Build the review prompt. `command` is the agent-specific invocation of the
- * OpenSpec update workflow, e.g. `/opsx:update add-auth`.
+ * OpenSpec update workflow, e.g. `/openspec-update-change add-auth`.
  */
 export function composeReview(command: string, change: string, list: ReviewComment[]): string {
   const actionable = list.filter((c) => c.kind !== 'ok');

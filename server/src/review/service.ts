@@ -70,7 +70,7 @@ export async function sendReview(session: AgentSession, repo: string, repoAbs: s
   for (const c of list) comments.put({ ...c, status: c.kind === 'ok' ? 'resolved' : 'sent', roundId: round.id, agentNote: null });
   onDone();
 
-  const prompt = composeReview(session.agent.command('update', change), change, list);
+  const prompt = composeReview(session.agent.command('update', change, repoAbs), change, list);
   const n = list.length;
   // don't await: the turn can take minutes; finish the round when it ends
   // prompt() rejects when the session is not ready (e.g. it exited meanwhile); an

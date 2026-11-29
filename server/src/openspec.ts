@@ -35,8 +35,10 @@ async function runJson<T>(args: string[], cwd: string): Promise<T | null> {
   return null;
 }
 
-export function init(repoAbs: string, tool: string) {
-  return run(['init', '--tools', tool, '--no-animation', repoAbs], repoAbs, 120_000);
+export async function init(repoAbs: string, tool: string) {
+  const help = await run(['init', '--help'], repoAbs);
+  const scope = help.ok && help.out.includes('--scope') ? ['--scope', 'project'] : [];
+  return run(['init', '--tools', tool, ...scope, '--no-animation', repoAbs], repoAbs, 120_000);
 }
 
 const walkMd = (dir: string, base = dir): string[] =>

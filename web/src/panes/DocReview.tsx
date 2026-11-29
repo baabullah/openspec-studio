@@ -382,7 +382,7 @@ export function DocReview() {
     const ag = agents.filter((a) => a.openspecTool);
     return (
       <Empty icon={<Sparkles size={28} />} title="Set up OpenSpec in this repo"
-        text="Creates the openspec/ folder and installs the workflow commands for your agent. Nothing else in the repo changes.">
+        text="Creates the openspec/ folder and installs the workflow skills for your agent. Nothing else in the repo changes.">
         <div className="mt-4 flex flex-wrap justify-center gap-1.5">
           {ag.map((a) => <button key={a.id} onClick={() => setAgent(a.id)} className={cx('rounded-lg border px-3 py-1.5 text-[13px]', a.id === agent ? 'border-accent bg-accent-soft text-accent' : 'border-line hover:border-line-strong')}>{a.label}</button>)}
         </div>
