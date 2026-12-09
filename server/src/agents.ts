@@ -11,8 +11,8 @@ export interface AgentDef extends AgentInfo {
   command: (action: LifecycleAction, args: string, repoAbs?: string) => string;
 }
 
-// OpenSpec 2.x installs shared skills in .agents/skills. ACP agents can invoke
-// them by name; Codex uses its skill invocation syntax.
+// OpenSpec 2.x installs shared skills in .agents/skills. Agents invoke them by
+// name: `/openspec-<skill>` for slash-style agents, `$openspec-<skill>` for Codex.
 const SKILL: Record<LifecycleAction, string> = {
   propose: 'openspec-propose',
   explore: 'openspec-explore',
@@ -22,26 +22,15 @@ const SKILL: Record<LifecycleAction, string> = {
   verify: 'openspec-verify-change',
   archive: 'openspec-archive-change',
 };
-const hasSharedSkill = (repoAbs: string, name: string) =>
-  fs.existsSync(path.join(repoAbs, '.agents', 'skills', name, 'SKILL.md'));
-const legacyCommand = (repoAbs: string, tool: string, action: LifecycleAction) =>
-  tool === 'opencode'
-    ? fs.existsSync(path.join(repoAbs, '.opencode', 'commands', `opsx-${action}.md`))
-    : fs.existsSync(path.join(repoAbs, `.${tool}`, 'commands', 'opsx', `${action}.md`));
-const slashFor = (tool: string) => (a: LifecycleAction, args: string, repoAbs?: string) => {
-  if (repoAbs && !hasSharedSkill(repoAbs, SKILL[a]) && legacyCommand(repoAbs, tool, a))
-    return `${tool === 'opencode' ? `/opsx-${a}` : `/opsx:${a}`} ${args}`.trim();
-  return `/${SKILL[a]} ${args}`.trim();
-};
-const slash = slashFor('claude');
+const slash = (a: LifecycleAction, args: string) => `/${SKILL[a]} ${args}`.trim();
 const skill = (a: LifecycleAction, args: string) => `$${SKILL[a]} ${args}`.trim();
 
 const BUILTIN: AgentDef[] = [
-  { id: 'codebuddy', label: 'CodeBuddy', openspecTool: 'codebuddy', cmd: 'codebuddy', args: ['--acp'], command: slashFor('codebuddy') },
+  { id: 'codebuddy', label: 'CodeBuddy', openspecTool: 'codebuddy', cmd: 'codebuddy', args: ['--acp'], command: slash },
   { id: 'claude', label: 'Claude Code', openspecTool: 'claude', cmd: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp@0.100.0'], command: slash },
   { id: 'codex', label: 'Codex', openspecTool: 'codex', cmd: 'npx', args: ['-y', '@agentclientprotocol/codex-acp@2.5.0'], command: skill },
   // its model (e.g. opencode/big-pickle) is chosen in the agent panel; it arrives as a config option
-  { id: 'opencode', label: 'opencode', openspecTool: 'opencode', cmd: 'opencode', args: ['acp'], command: slashFor('opencode') },
+  { id: 'opencode', label: 'opencode', openspecTool: 'opencode', cmd: 'opencode', args: ['acp'], command: slash },
 ];
 
 /**

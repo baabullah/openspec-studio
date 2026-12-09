@@ -1,0 +1,128 @@
+name: general-sdlc-schema
+version: 1
+description: Terse SDLC workflow - a one-page proposal for humans, detailed specs, design and tasks for the agent
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: A one-page proposal that lets a human decide without reading the other artifacts
+    template: proposal.md
+    instruction: |
+      Create proposal.md for a human reviewer who will decide yes or no without opening
+      the specs, design or tasks. It is the only planning document a person must read.
+
+      Hard limits: at most 400 words and one page. No code blocks, no file-by-file plan,
+      no task list, no restatement of requirements.
+
+      Sections, in this order (drop one only when it would be empty):
+      - Why: at most 3 sentences. The problem and why it matters now.
+      - What changes: one bullet per observable behavior change. Mark each breaking
+        change **BREAKING** and put its migration in the same bullet. Include what is
+        removed or renamed, not only what is added.
+      - Impact and consequences: affected users and systems, API and data changes,
+        operational and security consequences, and how hard a rollback is.
+      - Out of scope: what a reviewer might expect but this change does not do.
+      - Open questions: only questions that block approval. Omit the section otherwise.
+
+      Write for a reviewer. After reading it they must know the whole idea, what breaks,
+      and what they are approving.
+      Do not explain the implementation, do not name files, do not repeat what the specs
+      or design say - link to them by path instead.
+      No preamble, no summary of these instructions, no filler. Bullets over paragraphs.
+      Keep sentences at or under 20 words. Do not use: "In today's", "this change aims
+      to", "seamlessly", "robust", "leverage", "comprehensive", "it is important to note".
+    requires: []
+
+  - id: specs
+    generates: "specs/**/*.md"
+    description: "Delta specs: the behavior contract, one file per capability"
+    template: spec.md
+    instruction: |
+      Create one delta spec per capability listed in proposal.md, at
+      specs/<capability-path>/spec.md. A spec is a behavior contract, not a plan.
+
+      Keep only observable behavior: inputs, outputs, errors, external constraints.
+      Leave out class and function names, library choices, file layout and step-by-step
+      implementation.
+      Quick test: if the implementation can change without changing visible behavior, it
+      does not belong in the spec.
+
+      Rules that openspec validate enforces:
+      - Use `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements`
+        or `## RENAMED Requirements`, one behavior per requirement.
+      - Every requirement is `### Requirement: <name>` followed by one paragraph of at
+        most 500 characters.
+      - Every requirement needs at least one `#### Scenario: <name>` with a **WHEN** or
+        **GIVEN** step and a **THEN** step; exactly four hashes.
+      - MODIFIED copies the entire existing requirement block and edits it, header text
+        unchanged. REMOVED includes **Reason** and **Migration**.
+      - New capabilities start with `## Purpose`: one or two sentences, at least 50
+        characters. Do not add Purpose for an existing capability.
+      - A change with no spec-level behavior sets skip_specs: true in .openspec.yaml and
+        writes no delta; never invent a requirement to pass validation.
+
+      No narrative, no repetition of proposal.md, no commentary about writing the spec.
+      Keep sentences at or under 20 words.
+    requires:
+      - proposal
+
+  - id: design
+    generates: design.md
+    description: Decisions and constraints the implementation must respect
+    template: design.md
+    instruction: |
+      Create design.md with only the decisions an implementer would otherwise have to
+      guess: architecture boundaries, data and API contracts, dependencies, conventions,
+      performance and security budgets.
+
+      Sections:
+      - Constraints: what the implementation may not change (contracts, data, packages,
+        budgets). One bullet each.
+      - Decisions: one bullet per decision - the choice, why, and the alternative that was
+        rejected. Do not record decisions that are obvious from the code.
+      - Risks: `Risk -> mitigation`, only real ones.
+
+      Do not restate proposal.md or the specs; reference them by path. No tutorial, no
+      file-by-file plan, no full code: at most a signature or a 10-line snippet where a
+      decision needs it.
+      No preamble. Bullets over paragraphs. Sentences at or under 20 words.
+    requires:
+      - proposal
+
+  - id: tasks
+    generates: tasks.md
+    description: Ordered implementation checklist with a verification step per task
+    template: tasks.md
+    instruction: |
+      Create tasks.md, the checklist the apply phase works through.
+
+      Tracked tasks use exactly this form, one per line:
+      `- [ ] 1.2 Description and how to verify it`
+      A task without a checkbox is not tracked, and apply stays blocked when no checkbox
+      has text.
+
+      Rules:
+      - Group related tasks under `## 1. <group>` headings; number tasks 1.1, 1.2, ...
+      - Each task must be completable in one session and name its own verification (a
+        test, command, observable behavior or delivered artifact).
+      - Order by dependency: what must exist before what.
+      - Put tests and documentation in the group whose work needs them, not in a final
+        group. A final group is for integration checks only.
+      - Do not restate design.md or the specs; reference the requirement each task
+        implements when it is not obvious.
+      - No prose intro, no "optional" tasks, no time estimates.
+
+      Keep sentences at or under 20 words.
+    requires:
+      - specs
+      - design
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Work through tasks.md in order. For each task, read the artifacts it references, make
+    the smallest complete change, run the verification the task names, then mark it done
+    (`- [ ]` to `- [x]`). Do not rewrite task text and do not touch files outside the
+    change's scope.
+    If a task is blocked, stop and report which task and what is missing.
+    End with a short report: tasks done, commands run, files changed, what is left.

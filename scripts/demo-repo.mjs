@@ -159,12 +159,10 @@ for (const [rel, text] of Object.entries(files)) {
 if (tools) {
   // npm CLIs are .cmd shims on Windows, which need a shell to start
   const bin = process.env.OPENSPEC_BIN || 'openspec';
-  const help = spawnSync(bin, ['init', '--help'], { cwd: repo, encoding: 'utf8', shell: process.platform === 'win32' });
-  const scope = help.status === 0 && help.stdout.includes('--scope') ? ['--scope', 'project'] : [];
-  const r = spawnSync(bin, ['init', '--tools', tools, ...scope, '--no-animation', process.platform === 'win32' ? `"${repo}"` : repo], {
+  const r = spawnSync(bin, ['init', '--tools', tools, '--scope', 'project', '--no-animation', process.platform === 'win32' ? `"${repo}"` : repo], {
     cwd: repo, stdio: 'inherit', shell: process.platform === 'win32', env: { ...process.env, OPENSPEC_TELEMETRY: process.env.OPENSPEC_TELEMETRY ?? '0' },
   });
-  if (r.status !== 0) { console.error('openspec init failed (is the OpenSpec CLI installed? npm i -g @fission-ai/openspec)'); process.exit(1); }
+  if (r.status !== 0) { console.error('openspec init failed (is the OpenSpec 2.x CLI installed? npm i -g @fission-ai/openspec)'); process.exit(1); }
 }
 
 // a git repo is what Studio's folder scan looks for (an openspec/ folder also counts)

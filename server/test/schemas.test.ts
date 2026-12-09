@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { actionBody, clientMsg, commentCreate, commentPatch, parseOr400 } from '../src/schemas.ts';
+import { actionBody, clientMsg, commentCreate, commentPatch, parseOr400, retargetBody } from '../src/schemas.ts';
 
 describe('request schemas', () => {
   it('accepts what the web client sends', () => {
     expect(actionBody.parse({ repo: '/r', action: 'apply', change: 'c1' })).toMatchObject({ action: 'apply' });
+    expect(actionBody.parse({ repo: '/r', action: 'propose', text: 'x', schema: 'general-sdlc-schema' }))
+      .toMatchObject({ schema: 'general-sdlc-schema' });
+    expect(retargetBody.parse({ repo: '/r', change: 'c1', schema: 'hybrid-sdlc-schema' }))
+      .toMatchObject({ schema: 'hybrid-sdlc-schema' });
     expect(commentCreate.parse({ repo: '/r', change: 'c1', file: null, anchor: null, kind: 'change', body: 'x' })).toMatchObject({ kind: 'change' });
     expect(clientMsg.parse({ type: 'permission', repo: '/r', id: 'p1', optionId: null })).toMatchObject({ type: 'permission' });
   });

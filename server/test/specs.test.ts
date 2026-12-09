@@ -4,6 +4,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { listSpecs } from '../src/openspec.ts';
 
+// installedWorkflows also looks at the machine's global skills; keep the test hermetic
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-home-'));
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+
 describe('listSpecs', () => {
   it('lists capabilities with a spec.md and counts their requirements', () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-specs-'));
@@ -64,29 +69,19 @@ describe('computeStaleness', async () => {
 });
 
 describe('installedWorkflows', () => {
-  it('finds optional workflows from the files openspec writes per tool', async () => {
+  it('reads OpenSpec 2.x skills from .agents/skills (project) and the user skills dir', async () => {
     const { installedWorkflows } = await import('../src/openspec.ts');
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-wf-'));
-    fs.mkdirSync(path.join(repo, '.claude', 'commands', 'opsx'), { recursive: true });
-    fs.writeFileSync(path.join(repo, '.claude', 'commands', 'opsx', 'apply.md'), '#');
-    expect(installedWorkflows(repo)).toEqual([]); // core profile only
-    fs.writeFileSync(path.join(repo, '.claude', 'commands', 'opsx', 'verify.md'), '#');
+    expect(installedWorkflows(repo)).toEqual([]); // core profile only, and this machine has no verify skill
+    fs.mkdirSync(path.join(repo, '.agents', 'skills', 'openspec-apply-change'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.agents', 'skills', 'openspec-apply-change', 'SKILL.md'), '#');
+    expect(installedWorkflows(repo)).toEqual([]);
+    fs.mkdirSync(path.join(repo, '.agents', 'skills', 'openspec-verify-change'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.agents', 'skills', 'openspec-verify-change', 'SKILL.md'), '#');
     expect(installedWorkflows(repo)).toEqual(['verify']);
-    // Codex gets skills only
-    const codex = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-wf-'));
-    fs.mkdirSync(path.join(codex, '.codex', 'skills', 'openspec-verify-change'), { recursive: true });
-    expect(installedWorkflows(codex)).toEqual(['verify']);
-    // opencode writes its commands flat as opsx-<name>.md
-    const oc = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-wf-'));
-    fs.mkdirSync(path.join(oc, '.opencode', 'commands'), { recursive: true });
-    fs.writeFileSync(path.join(oc, '.opencode', 'commands', 'opsx-apply.md'), '#');
-    expect(installedWorkflows(oc)).toEqual([]);
-    fs.writeFileSync(path.join(oc, '.opencode', 'commands', 'opsx-verify.md'), '#');
-    expect(installedWorkflows(oc)).toEqual(['verify']);
-    // a verify.md outside an opsx folder is not it
+    // a skill folder without its SKILL.md is not installed
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-wf-'));
-    fs.mkdirSync(path.join(other, '.github'), { recursive: true });
-    fs.writeFileSync(path.join(other, '.github', 'verify.md'), '#');
+    fs.mkdirSync(path.join(other, '.agents', 'skills', 'openspec-verify-change'), { recursive: true });
     expect(installedWorkflows(other)).toEqual([]);
   });
 });

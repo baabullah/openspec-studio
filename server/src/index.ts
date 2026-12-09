@@ -13,13 +13,15 @@ import { Hub } from './acp/hub.ts';
 import * as openspec from './openspec.ts';
 import { hasOpenSpec, safeResolve, STUDIO_DIR, STUDIO_VERSION } from './repos.ts';
 import { addRoot, browse, findRepos, removeRoot, repoPath, reviewInRepo, roots, seedRoots, setReviewInRepo } from './workspace.ts';
+import { changeSchema, bundledInstalled, installSchemas, listSchemas, proposePrompt, projectSchema, schemaExists, schemaKind, setChangeSchema } from './workflows.ts';
+import { syncTaskMarkers } from './tasks/sync.ts';
 import { importRecords, readReviewFile, REVIEW_FILE, writeReviewFile } from './review/repoFile.ts';
 import { randomUUID } from 'node:crypto';
 import { updateInfo } from './updates.ts';
 import { commitFiles, createBranch, gitInfo, pendingFiles, scopePaths } from './git.ts';
 import { allowedHostnames, hostAllowed, mutationAllowed, requestAllowed } from './security.ts';
 import { closeRound, closeStaleRounds, createComment, onTurnEnd, patchComment, sendReview } from './review/service.ts';
-import { gitBranchBody, gitCommitBody, settingsBody, actionBody, changeBody, clientMsg, commentCreate, commentPatch, describeIssues, initBody, parseOr400, rootBody } from './schemas.ts';
+import { gitBranchBody, gitCommitBody, settingsBody, actionBody, changeBody, clientMsg, commentCreate, commentPatch, describeIssues, initBody, installSchemasBody, parseOr400, retargetBody, rootBody } from './schemas.ts';
 import type { z } from 'zod';
 
 // Older versions identified repos by their path relative to a single REPOS_ROOT
@@ -136,6 +138,8 @@ app.get('/api/git', async (c) => {
   return c.json({ ...info, pending: scope ? (await pendingFiles(abs, scopePaths(scope))).map(({ path, status }) => ({ path, status })) : [] });
 });
 const agentBusy = (repo: string) => hub.get(repo)?.status === 'busy';
+/** Studio drives OpenSpec 2.x only: 1.x gets the upgrade message instead of a broken run. */
+const v2Only = async (abs: string) => openspec.supportedVersion(await openspec.cliVersion(abs));
 
 // "Create branch change/<name>": from the current HEAD, the change's files come along
 app.post('/api/git/branch', async (c) => {
@@ -205,18 +209,70 @@ app.post('/api/init', async (c) => {
   const agent = getAgent(b.agent);
   if (!agent?.openspecTool) return c.json({ error: 'agent has no OpenSpec integration' }, 400);
   if (hasOpenSpec(abs)) return c.json({ error: 'already initialized' }, 409);
+  if (!await v2Only(abs)) return c.json({ error: `OpenSpec 2.x is required (found ${await openspec.cliVersion(abs)}). Update: npm install -g @fission-ai/openspec@latest` }, 409);
   const r = await openspec.init(abs, agent.openspecTool);
-  hub.emit(repo, { kind: 'notice', level: r.ok ? 'info' : 'error', text: `openspec init --tools ${agent.openspecTool}\n${r.out.trim()}` });
+  hub.emit(repo, { kind: 'notice', level: r.ok ? 'info' : 'error', text: `openspec init --tools ${agent.openspecTool} --scope project\n${r.out.trim()}` });
   return c.json({ ok: r.ok, output: r.out }, r.ok ? 200 : 500);
 });
 
 app.get('/api/changes', async (c) => {
   const { repo, abs } = repoOf(c);
+  // schemas first: the change list maps each change's schema to Studio behaviour
+  const schemas = await listSchemas(abs);
+  const kinds = new Map(schemas.map((s) => [s.name, s.kind]));
   const [active, archived] = await Promise.all([
-    openspec.listChanges(abs, (ch) => comments.list(repo, ch)),
+    openspec.listChanges(abs, (ch) => comments.list(repo, ch), (name) => (name ? kinds.get(name) ?? schemaKind(abs, name) : null)),
     openspec.listArchived(abs),
   ]);
-  return c.json({ active, archived, specs: openspec.listSpecs(abs), workflows: openspec.installedWorkflows(abs), reviewInRepo: reviewInRepo(repo) });
+  return c.json({
+    active, archived, specs: openspec.listSpecs(abs), workflows: openspec.installedWorkflows(abs), reviewInRepo: reviewInRepo(repo),
+    schemas, projectSchema: projectSchema(abs), openspecVersion: await openspec.cliVersion(abs), bundledInstalled: bundledInstalled(),
+  });
+});
+
+// the schemas Studio ships, copied to the machine-wide user schema dir
+app.post('/api/workflows/install', async (c) => {
+  const b = await body(c, installSchemasBody);
+  const { repo, abs } = repoOf(c, b.repo);
+  const r = await installSchemas({ repoAbs: abs, force: b.force });
+  const conflicts = r.installed.filter((s) => s.status === 'conflict');
+  hub.emit(repo, {
+    kind: 'notice', level: conflicts.length ? 'error' : 'info',
+    text: `Workflow schemas in ${r.target}\n${r.installed.map((s) => `- ${s.name}: ${s.status}`).join('\n')}`,
+  });
+  return c.json(r);
+});
+
+// switch a change's schema while it holds nothing but its metadata
+app.post('/api/changes/schema', async (c) => {
+  const b = await body(c, retargetBody);
+  const { repo, abs } = repoOf(c, b.repo);
+  if (!validChange(abs, b.change)) return c.json({ error: 'unknown change' }, 400);
+  if (!(await schemaExists(abs, b.schema))) return c.json({ error: `unknown schema: ${b.schema}` }, 400);
+  if (hub.get(repo)?.status === 'busy') return c.json({ error: 'The agent is still working. Wait for it to finish first.' }, 409);
+  const r = setChangeSchema(abs, b.change, b.schema);
+  if (!r.ok) return c.json({ error: r.error }, 409);
+  hub.emit(repo, { kind: 'notice', level: 'info', text: `${b.change} now uses the ${b.schema} schema.` });
+  broadcast(repo, { type: 'artifacts_changed', repo, path: `changes/${b.change}/.openspec.yaml` });
+  return c.json({ ok: true, schema: b.schema });
+});
+
+// TODO markers → tasks.md checkboxes (hybrid schemas); safe to call any time
+app.post('/api/changes/sync', async (c) => {
+  const b = await body(c, changeBody);
+  const { repo, abs } = repoOf(c, b.repo);
+  if (!validChange(abs, b.change)) return c.json({ error: 'unknown change' }, 400);
+  const schema = changeSchema(abs, b.change);
+  const r = await syncTaskMarkers(abs, b.change, {
+    kind: schema ? schemaKind(abs, schema) : null,
+    busy: hub.get(repo)?.status === 'busy',
+    runningRound: !!rounds.running(repo),
+  });
+  if (r.changed) {
+    hub.emit(repo, { kind: 'notice', level: 'info', text: `Marked ${r.changed} task${r.changed === 1 ? '' : 's'} done from TODO markers in ${b.change}.` });
+    broadcast(repo, { type: 'artifacts_changed', repo, path: `changes/${b.change}/tasks.md` });
+  }
+  return c.json(r);
 });
 
 app.get('/api/file', (c) => {
@@ -236,16 +292,34 @@ app.post('/api/action', async (c) => {
   const s = hub.get(repo);
   if (!s) return c.json({ error: 'no agent session' }, 409);
   const { action } = b;
+  if (!await v2Only(abs)) return c.json({ error: `OpenSpec 2.x is required (found ${await openspec.cliVersion(abs)}). Update: npm install -g @fission-ai/openspec@latest` }, 409);
   const needsChange = ['update', 'apply', 'verify', 'sync', 'archive'].includes(action);
   if (needsChange && !validChange(abs, b.change)) return c.json({ error: 'unknown change' }, 400);
   const text = (b.text ?? '').trim();
-  const args = [needsChange ? b.change : '', text].filter(Boolean).join(' ');
   if (action === 'propose' && !text) return c.json({ error: 'describe the change' }, 400);
+  if (action === 'propose' && b.schema && !(await schemaExists(abs, b.schema))) return c.json({ error: `unknown schema: ${b.schema}` }, 400);
+  // a new change names its workflow schema; the propose skill turns that into --schema
+  const promptText = action === 'propose' ? proposePrompt(text, b.schema ?? null) : text;
+  const args = [needsChange ? b.change : '', promptText].filter(Boolean).join(' ');
   const label = `${action[0].toUpperCase()}${action.slice(1)}${needsChange ? ` · ${b.change}` : ''}`;
   // a new lifecycle step supersedes a review that is waiting for Continue
   const open = rounds.running(repo);
   if (open && closeRound(repo, abs, open.change)) reviewChanged(repo, open.change);
-  s.prompt(s.agent.command(action, args, abs), label).catch(() => {});
+  const turn = s.prompt(s.agent.command(action, args, abs), label);
+  if (action === 'apply' && b.change) {
+    // a hybrid schema leaves the coding to a human: after the hints land, their
+    // marker flips become task progress
+    turn.then(async () => {
+      const schema = changeSchema(abs, b.change!);
+      const r = await syncTaskMarkers(abs, b.change!, { kind: schema ? schemaKind(abs, schema) : null });
+      if (r.changed) {
+        hub.emit(repo, { kind: 'notice', level: 'info', text: `Marked ${r.changed} task${r.changed === 1 ? '' : 's'} done from TODO markers in ${b.change}.` });
+        broadcast(repo, { type: 'artifacts_changed', repo, path: `changes/${b.change}/tasks.md` });
+      }
+    }).catch(() => {});
+  } else {
+    turn.catch(() => {});
+  }
   return c.json({ ok: true });
 });
 

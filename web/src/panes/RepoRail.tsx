@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Archive, Check, ChevronDown, ChevronRight, Compass, FolderGit2, GitBranch, GitMerge, MessageSquare, MoreHorizontal, Pencil, Play,
+  Archive, Check, ChevronDown, ChevronRight, Compass, Download, FolderGit2, GitBranch, GitMerge, Layers, MessageSquare, MoreHorizontal, Pencil, Play,
   Plus, RefreshCw, Search, Sparkles, Eye, FolderPlus, X, BookOpen, ShieldAlert, ShieldCheck,
 } from 'lucide-react';
 import type { ChangeStage, ChangeSummary, RepoInfo } from '../../../shared/protocol.ts';
-import { loadRepos, openAddFolder, openArchived, openChange, openSpec, setReviewInRepo, removeRoot, runAction, selectRepo, useStore } from '../store.ts';
+import { loadRepos, openAddFolder, openArchived, openChange, openSpec, setReviewInRepo, removeRoot, runAction, selectRepo, useStore, defaultSchema, installWorkflowSchemas, setDefaultSchema } from '../store.ts';
 import { issueCounts } from '../review/ValidationPanel.tsx';
 import { Badge, Button, Chip, cx, Dialog, IconButton, Menu, MenuItem, timeAgo, useDismiss } from '../lib/ui.tsx';
 
@@ -129,8 +129,13 @@ function primaryAction(c: ChangeSummary): { label: string; icon: typeof Play; ru
   switch (c.stage) {
     case 'draft': return { label: 'Continue', icon: Pencil, run: () => runAction('update', c.name, 'Continue creating the missing planning artifacts.') };
     case 'review': return { label: 'Review', icon: Eye, run: () => openChange(c.name) };
-    case 'ready': return { label: 'Build it', icon: Play, run: () => runAction('apply', c.name) };
-    case 'applying': return { label: 'Continue', icon: Play, run: () => runAction('apply', c.name) };
+    // a handoff schema has the agent write TODO hints instead of code
+    case 'ready': return c.handoff
+      ? { label: 'Write hints', icon: Sparkles, run: () => runAction('apply', c.name) }
+      : { label: 'Build it', icon: Play, run: () => runAction('apply', c.name) };
+    case 'applying': return c.handoff
+      ? { label: 'More hints', icon: Sparkles, run: () => runAction('apply', c.name) }
+      : { label: 'Continue', icon: Play, run: () => runAction('apply', c.name) };
     case 'done': return { label: 'Archive', icon: Archive, run: () => confirmArchive(c.name) };
   }
 }
@@ -173,7 +178,7 @@ function ChangeCard({ c }: { c: ChangeSummary }) {
               <MenuItem icon={<Eye />} onClick={() => { openChange(c.name); close(); }}>Open for review</MenuItem>
               <MenuItem icon={<Compass />} disabled={busy} onClick={() => { runAction('explore', undefined, `the change "${c.name}"`); close(); }}>Explore with agent</MenuItem>
               <MenuItem icon={<Sparkles />} disabled={busy} onClick={() => { runAction('update', c.name); close(); }}>Check coherence</MenuItem>
-              <MenuItem icon={<Play />} disabled={busy} onClick={() => { runAction('apply', c.name); close(); }}>Build (apply)</MenuItem>
+              <MenuItem icon={<Play />} disabled={busy} onClick={() => { runAction('apply', c.name); close(); }}>{c.handoff ? 'Write hints' : 'Build (apply)'}</MenuItem>
               <MenuItem icon={<ShieldCheck />} disabled={busy || !hasVerify} hint={hasVerify ? undefined : 'not installed'}
                 onClick={() => { runAction('verify', c.name); close(); }}>Verify implementation</MenuItem>
               <MenuItem icon={<GitMerge />} disabled={busy} onClick={() => { runAction('sync', c.name); close(); }}>Sync specs</MenuItem>
@@ -183,6 +188,11 @@ function ChangeCard({ c }: { c: ChangeSummary }) {
         </div>
       </div>
       <div className="mt-2"><ArtifactChips c={c} /></div>
+      {c.handoff && (
+        <div className="mt-1 text-[11px] text-warn" title="This change uses a handoff schema: apply writes TODO markers in the code; you implement them and flip open to done">
+          Handoff · agent leaves TODO hints, you write the code
+        </div>
+      )}
       {c.totalTasks > 0 && (
         <div className="mt-2 flex items-center gap-2" title="Implementation tasks done (tasks.md checkboxes)">
           <span className="text-[10.5px] font-medium text-muted">Build</span>
@@ -212,11 +222,18 @@ const IDEAS = ['Add a feature: ', 'Fix a bug: ', 'Refactor ', 'Improve performan
 
 function NewChangeDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const git = useStore((s) => s.git);
+  const schemas = useStore((s) => s.schemas);
+  const bundledInstalled = useStore((s) => s.bundledInstalled);
   const [text, setText] = useState('');
   const [explore, setExplore] = useState(false);
+  const [schema, setSchema] = useState<string | null>(null);
+  // each time the dialog opens, start from the repo's default
+  useEffect(() => { if (open) setSchema(defaultSchema()); }, [open]);
+  const chosen = schemas.find((s) => s.name === schema) ?? null;
+  const pick = (name: string) => { setSchema(name); setDefaultSchema(name); };
   const go = () => {
     if (!text.trim() && !explore) return;
-    runAction(explore ? 'explore' : 'propose', undefined, text.trim());
+    runAction(explore ? 'explore' : 'propose', undefined, text.trim(), explore ? undefined : schema ?? undefined);
     setText(''); onClose();
   };
   return (
@@ -226,9 +243,39 @@ function NewChangeDialog({ open, onClose }: { open: boolean; onClose: () => void
         <Button variant="primary" disabled={!text.trim() && !explore} onClick={go}>{explore ? <><Compass size={14} /> Explore</> : <><Sparkles size={14} /> Propose</>}</Button>
       </>}>
       <div className="mb-2 flex gap-1.5">
-        <Chip active={!explore} onClick={() => setExplore(false)}>Propose: agent drafts proposal, specs, design, tasks</Chip>
+        <Chip active={!explore} onClick={() => setExplore(false)}>Propose: agent drafts the change's artifacts in one pass</Chip>
         <Chip active={explore} onClick={() => setExplore(true)}>Explore first: think it through together</Chip>
       </div>
+      {!explore && (
+        <div className="mb-2 rounded-lg border border-line bg-bg px-2.5 py-2">
+          <div className="flex items-center gap-2">
+            <Layers size={13} className="shrink-0 text-muted" />
+            <label className="text-[11px] font-medium uppercase tracking-wide text-muted" htmlFor="new-change-schema">Workflow schema</label>
+            <select id="new-change-schema" value={schema ?? ''} onChange={(e) => pick(e.target.value)}
+              className="ml-auto h-7 min-w-0 max-w-[60%] rounded-md border border-line bg-surface px-1.5 text-[12px] outline-none hover:border-line-strong">
+              {schemas.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
+            </select>
+            <button type="button" title="Install Studio's bundled schemas on this machine"
+              onClick={() => installWorkflowSchemas()} className="shrink-0 rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg">
+              <RefreshCw size={12} />
+            </button>
+          </div>
+          {chosen && (
+            <p className="mt-1 text-[11.5px] text-muted">
+              {chosen.description}
+              {chosen.artifacts.length > 0 && <span className="text-fg-2"> · {chosen.artifacts.join(' → ')}</span>}
+              {chosen.kind === 'handoff' && <span className="text-warn"> · the agent leaves TODO hints; you write the code</span>}
+            </p>
+          )}
+          {!bundledInstalled && (
+            <button type="button" onClick={() => installWorkflowSchemas()}
+              className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/15">
+              <Download size={12} /> Install Studio schemas (general + hybrid)
+            </button>
+          )}
+          {schemas.length === 0 && <p className="mt-1 text-[11.5px] text-warn">No workflow schema found. Install Studio's schemas with the button above.</p>}
+        </div>
+      )}
       <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={3}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) go(); }}
         placeholder={explore ? 'What do you want to explore? (optional)' : 'What should change? One sentence is enough.'}
@@ -268,7 +315,7 @@ function ArchiveDialog({ name, onClose }: { name: string | null; onClose: () => 
 }
 
 export function RepoRail() {
-  const { changes, archived, specs, browse, repo, repos, changesLoaded } = useStore();
+  const { changes, archived, specs, browse, repo, repos, changesLoaded, openspecVersion } = useStore();
   const [newOpen, setNewOpen] = useState(false);
   const [archiveName, setArchiveName] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -294,6 +341,11 @@ export function RepoRail() {
 
       {repo && hasOpenSpec && (
         <>
+          {openspecVersion && Number(openspecVersion.split('.')[0]) < 2 && (
+            <div className="mx-3 mb-2 rounded-lg border border-bad/30 bg-bad-soft px-2.5 py-1.5 text-[11.5px] text-bad">
+              OpenSpec {openspecVersion} · 2.x required. Run <code className="font-mono">npm i -g @fission-ai/openspec@latest</code>.
+            </div>
+          )}
           <div className="px-3 pb-2">
             <Button variant="primary" size="lg" className="w-full" onClick={() => setNewOpen(true)}><Plus size={16} /> New change</Button>
           </div>

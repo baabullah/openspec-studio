@@ -18,8 +18,12 @@ export const actionBody = z.object({
   action: z.enum(LIFECYCLE),
   change: z.string().optional(),
   text: capped(4000).optional(),
+  /** workflow schema for a new change (openspec new change --schema) */
+  schema: z.string().max(120).optional(),
 });
 export const changeBody = z.object({ repo, change: z.string() });
+export const retargetBody = z.object({ repo, change: z.string(), schema: z.string().min(1).max(120) });
+export const installSchemasBody = z.object({ repo, force: z.boolean().optional() });
 export const gitBranchBody = z.object({ repo, change: z.string() });
 /** an active change, or an archived one (its folder name under changes/archive) */
 export const gitCommitBody = z.object({

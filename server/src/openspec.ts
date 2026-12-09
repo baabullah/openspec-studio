@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runCmd } from './proc.ts';
 import { REVIEW_FILE } from './review/repoFile.ts';
@@ -23,7 +24,7 @@ export function run(args: string[], cwd: string, timeout = 60_000): Promise<{ ok
   });
 }
 
-async function runJson<T>(args: string[], cwd: string): Promise<T | null> {
+export async function runJson<T>(args: string[], cwd: string): Promise<T | null> {
   const { stdout, stderr } = await run([...args, '--json'], cwd);
   // openspec may exit non-zero with valid JSON (e.g. root: null). Parse stdout only:
   // stderr can carry unrelated warnings that would corrupt the JSON.
@@ -35,10 +36,26 @@ async function runJson<T>(args: string[], cwd: string): Promise<T | null> {
   return null;
 }
 
+/**
+ * Studio supports OpenSpec 2.x only. The CLI version is read once and cached for a
+ * minute; a repo that still runs 1.x gets a clear upgrade message instead of a
+ * half-working workflow.
+ */
+let versionCache: { at: number; version: string | null } | null = null;
+export async function cliVersion(cwd: string): Promise<string | null> {
+  if (versionCache && Date.now() - versionCache.at < 60_000) return versionCache.version;
+  const r = await run(['--version'], cwd, 15_000);
+  const m = r.out.match(/\b(\d+)\.(\d+)\.(\d+)\b/);
+  const version = m ? m[0] : null;
+  versionCache = { at: Date.now(), version };
+  return version;
+}
+
+/** A version string Studio can drive (OpenSpec 2.x). Unknown counts as usable: the CLI fails loudly anyway. */
+export const supportedVersion = (version: string | null) => !version || Number(version.split('.')[0]) >= 2;
+
 export async function init(repoAbs: string, tool: string) {
-  const help = await run(['init', '--help'], repoAbs);
-  const scope = help.ok && help.out.includes('--scope') ? ['--scope', 'project'] : [];
-  return run(['init', '--tools', tool, ...scope, '--no-animation', repoAbs], repoAbs, 120_000);
+  return run(['init', '--tools', tool, '--scope', 'project', '--no-animation', repoAbs], repoAbs, 120_000);
 }
 
 const walkMd = (dir: string, base = dir): string[] =>
@@ -60,6 +77,14 @@ export function readDoc(file: string): string | null {
 }
 
 export const changeDir = (repoAbs: string, change: string) => path.join(repoAbs, 'openspec', 'changes', change);
+
+/** The schema recorded in a change's .openspec.yaml (the CLI reports it too; this is the fallback). */
+export function changeSchemaName(repoAbs: string, change: string): string | null {
+  try {
+    const m = fs.readFileSync(path.join(changeDir(repoAbs, change), '.openspec.yaml'), 'utf8').match(/^schema:\s*["']?([^"'\s#]+)/m);
+    return m ? m[1] : null;
+  } catch { return null; }
+}
 
 export function changeFiles(repoAbs: string, change: string): string[] {
   const dir = changeDir(repoAbs, change);
@@ -84,7 +109,7 @@ function stageOf(c: { isPlanningComplete: boolean; completedTasks: number; total
 }
 
 interface ListJson { changes?: { name: string; completedTasks: number; totalTasks: number; lastModified: string; status: string }[] }
-interface StatusJson { changeName: string; artifacts: ArtifactStatus[]; isPlanningComplete: boolean; isComplete: boolean }
+interface StatusJson { changeName: string; schemaName?: string; artifacts: ArtifactStatus[]; isPlanningComplete: boolean; isComplete: boolean }
 
 /**
  * Fingerprint of everything under <repo>/openspec (path, size, mtime of every
@@ -179,7 +204,11 @@ export function nextTask(tasksMd: string): string | null {
   return m ? m[1].replace(/`/g, '').replace(/\*\*/g, '').trim().slice(0, 200) : null;
 }
 
-export async function listChanges(repoAbs: string, commentsFor: (change: string) => ReviewComment[]): Promise<ChangeSummary[]> {
+export async function listChanges(
+  repoAbs: string,
+  commentsFor: (change: string) => ReviewComment[],
+  kindOf: (schema: string | null) => string | null = () => null,
+): Promise<ChangeSummary[]> {
   if (!fs.existsSync(path.join(repoAbs, 'openspec', 'changes'))) return [];
   const { list, status, validate } = await cliView(repoAbs);
   const validation = new Map((validate?.items ?? []).filter((v) => v.type === 'change').map((v) => [v.id, { valid: v.valid, issues: v.issues ?? [] }]));
@@ -190,13 +219,27 @@ export async function listChanges(repoAbs: string, commentsFor: (change: string)
     const open = cs.filter((x) => x.status !== 'resolved').length;
     const reviewed = cs.length > 0 && open === 0;
     const base = { ...c, artifacts: st?.artifacts ?? [], isPlanningComplete: st?.isPlanningComplete ?? false, isComplete: st?.isComplete ?? false };
-    const files = changeFiles(repoAbs, c.name);
+    const schema = st?.schemaName ?? changeSchemaName(repoAbs, c.name);
+    // the schema decides the tabs' order; unknown files keep the old order after them
+    const artifactOf = (f: string) => base.artifacts.find((a) => a.outputPath === f || (a.outputPath.includes('*') && f.startsWith(a.outputPath.slice(0, a.outputPath.indexOf('*')))))?.id ?? null;
+    const order = new Map(base.artifacts.map((a, i) => [a.id, i]));
+    const files = changeFiles(repoAbs, c.name).sort((a, b) => {
+      const oa = order.get(artifactOf(a) ?? '') ?? 99, ob = order.get(artifactOf(b) ?? '') ?? 99;
+      return oa - ob || a.localeCompare(b);
+    });
     const done = base.artifacts.filter((a) => a.status === 'done');
     const out = new Map(done.map((a) => [a.id, a.outputPath]));
     const stale = computeStaleness(done, (id) => (out.has(id) ? artifactMtime(repoAbs, c.name, files, out.get(id)!) : null));
     const tasksFile = path.join(changeDir(repoAbs, c.name), 'tasks.md');
     const next = files.includes('tasks.md') ? nextTask(readDoc(tasksFile) ?? '') : null;
-    return { ...base, files, openComments: open, stage: stageOf(base, open, reviewed), validation: validation.get(c.name) ?? null, stale, nextTask: next };
+    // a change may still switch schema while it holds nothing but its metadata
+    const dir = changeDir(repoAbs, c.name);
+    const entries = fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [];
+    const canRetarget = !!schema && entries.every((e) => e.name.startsWith('.') || e.name === 'README.md');
+    return {
+      ...base, schema, handoff: kindOf(schema) === 'handoff', canRetarget,
+      files, openComments: open, stage: stageOf(base, open, reviewed), validation: validation.get(c.name) ?? null, stale, nextTask: next,
+    };
   });
 }
 
@@ -224,36 +267,23 @@ export function archivedFiles(repoAbs: string, name: string): string[] {
   return walkMd(dir).sort((a, b) => fileOrder(a) - fileOrder(b) || a.localeCompare(b));
 }
 
-// What `openspec init/update` writes for an optional workflow, per tool: a command
-// (e.g. .claude/commands/opsx/verify.md) and/or a skill folder (…/skills/openspec-verify-change/).
-const OPTIONAL: Record<OptionalWorkflow, { command: string; skill: string }> = {
-  verify: { command: 'verify.md', skill: 'openspec-verify-change' },
+// What OpenSpec 2.x writes for an optional workflow: a skill folder, project
+// (.agents/skills/) or machine-wide (~/.agents/skills/).
+const OPTIONAL: Record<OptionalWorkflow, { skill: string }> = {
+  verify: { skill: 'openspec-verify-change' },
 };
 
 /**
- * Optional workflows installed in the repo for any tool. They are enabled
- * globally with `openspec config profile`, then written by `openspec update`.
+ * Optional workflows installed for this project: OpenSpec 2.x writes skills to
+ * `.agents/skills/`, or to `~/.agents/skills/` when the project uses global skills.
  */
 export function installedWorkflows(repoAbs: string): OptionalWorkflow[] {
-  const found = new Set<OptionalWorkflow>();
-  const walk = (dir: string, depth: number) => {
-    if (depth > 4) return;
-    let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      for (const [id, w] of Object.entries(OPTIONAL) as [OptionalWorkflow, (typeof OPTIONAL)[OptionalWorkflow]][]) {
-        // opencode puts its commands flat as opsx-<name>.md; the others in an opsx/ folder
-        const cmd = e.isFile() && (e.name === w.command && path.basename(dir) === 'opsx' || e.name === `opsx-${w.command}`);
-        if ((e.isDirectory() && e.name === w.skill) || cmd) found.add(id);
-      }
-      if (e.isDirectory() && e.name !== 'node_modules') walk(path.join(dir, e.name), depth + 1);
-    }
-  };
-  // tool folders live at the repo root and start with a dot (.claude, .codex, .codebuddy, .agents, …)
-  let top: fs.Dirent[] = [];
-  try { top = fs.readdirSync(repoAbs, { withFileTypes: true }); } catch { /* unreadable */ }
-  for (const e of top) if (e.isDirectory() && e.name.startsWith('.') && e.name !== '.git') walk(path.join(repoAbs, e.name), 1);
-  return [...found];
+  const found: OptionalWorkflow[] = [];
+  for (const [id, w] of Object.entries(OPTIONAL) as [OptionalWorkflow, (typeof OPTIONAL)[OptionalWorkflow]][]) {
+    const dirs = [path.join(repoAbs, '.agents', 'skills'), path.join(os.homedir(), '.agents', 'skills')];
+    if (dirs.some((d) => fs.existsSync(path.join(d, w.skill, 'SKILL.md')))) found.push(id);
+  }
+  return found;
 }
 
 export async function listArchived(repoAbs: string): Promise<string[]> {

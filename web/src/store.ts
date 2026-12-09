@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type {
-  AgentInfo, ArchivedChange, ChangeSummary, ClientMsg, GitInfo, OptionalWorkflow, SpecSummary, LifecycleAction, LoggedEvent, RepoInfo, ReviewComment, ReviewRound, RootInfo, ServerMsg, SessionState, Workspace,
+  AgentInfo, ArchivedChange, ChangeSummary, ClientMsg, GitInfo, OptionalWorkflow, SpecSummary, LifecycleAction, LoggedEvent, RepoInfo, ReviewComment, ReviewRound, RootInfo, ServerMsg, SessionState, WorkflowSchema, Workspace,
 } from '../../shared/protocol.ts';
 import { api } from './lib/api.ts';
 
@@ -33,6 +33,14 @@ interface State {
   changes: ChangeSummary[];
   archived: string[];
   specs: SpecSummary[];
+  /** workflow schemas OpenSpec knows about (project, user and package) */
+  schemas: WorkflowSchema[];
+  /** the project's default schema from openspec/config.yaml */
+  projectSchema: string | null;
+  /** the installed OpenSpec CLI version; Studio drives 2.x only */
+  openspecVersion: string | null;
+  /** Studio's two schemas are installed in the machine schema folder */
+  bundledInstalled: boolean;
   /** optional OpenSpec workflows installed in the repo */
   workflows: OptionalWorkflow[];
   /** this repo keeps its review history in openspec/changes/<change>/.studio-review.json */
@@ -57,7 +65,8 @@ interface State {
 export const useStore = create<State>(() => ({
   // defaultAgent / agent come from /api/config (the server owns DEFAULT_AGENT)
   agents: [], defaultAgent: '', platform: '', roots: [], reposLoaded: false, repos: [], repo: null, agent: '',
-  session: null, events: [], changes: [], archived: [], specs: [], workflows: [], reviewInRepo: false, browse: null, git: null, changesLoaded: false, change: null, file: null, content: '',
+  session: null, events: [], changes: [], archived: [], specs: [], schemas: [], projectSchema: null, openspecVersion: null, bundledInstalled: false,
+  workflows: [], reviewInRepo: false, browse: null, git: null, changesLoaded: false, change: null, file: null, content: '',
   comments: [], rounds: [], focusComment: null, toasts: [], wsUp: false, addFolderOpen: false, doneUnseen: false,
 }));
 const set = useStore.setState;
@@ -165,8 +174,9 @@ function notifyTurnEnd(stopReason: string) {
 function askNotificationPermission() {
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); } catch { /* ignore */ }
 }
-// back from a terminal or git client: the branch may have changed
-if (typeof window !== 'undefined') window.addEventListener('focus', () => { if (get().doneUnseen) set({ doneUnseen: false }); loadGit(); });
+// back from a terminal or git client: the branch may have changed, and the code
+// editor may have new TODO markers
+if (typeof window !== 'undefined') window.addEventListener('focus', () => { if (get().doneUnseen) set({ doneUnseen: false }); loadGit(); if (get().change) syncTasks(); });
 
 // ---- actions -------------------------------------------------------------------
 let booted = false;
@@ -186,7 +196,7 @@ export async function boot() {
 const applyWorkspace = (w: Workspace) => {
   set({ roots: w.roots, repos: w.repos, reposLoaded: true });
   const { repo } = get();
-  if (repo && !w.repos.some((r) => r.id === repo)) set({ repo: null, session: null, events: [], changes: [], specs: [], browse: null, change: null, file: null, content: '' });
+  if (repo && !w.repos.some((r) => r.id === repo)) set({ repo: null, session: null, events: [], changes: [], specs: [], schemas: [], projectSchema: null, openspecVersion: null, browse: null, change: null, file: null, content: '' });
 };
 
 export async function loadRepos(refresh = false) {
@@ -211,7 +221,7 @@ export async function removeRoot(path: string) {
 export function selectRepo(id: string) {
   ls.set('repo', id);
   const agent = ls.get(`agent:${id}`) || get().defaultAgent;
-  set({ repo: id, agent, session: null, events: [], changes: [], archived: [], specs: [], browse: null, git: null, changesLoaded: false, change: null, file: null, content: '', comments: [], rounds: [] });
+  set({ repo: id, agent, session: null, events: [], changes: [], archived: [], specs: [], schemas: [], projectSchema: null, openspecVersion: null, browse: null, git: null, changesLoaded: false, change: null, file: null, content: '', comments: [], rounds: [] });
   wsSend({ type: 'subscribe', repo: id });
   loadChanges();
 }
@@ -243,10 +253,68 @@ export function ensureAgent(): Promise<boolean> {
   });
 }
 
-export async function runAction(action: LifecycleAction, change?: string, text?: string) {
+export async function runAction(action: LifecycleAction, change?: string, text?: string, schema?: string) {
   const repo = get().repo;
   if (!repo || !(await ensureAgent())) return;
-  await guard(api.action(repo, action, change, text));
+  await guard(api.action(repo, action, change, text, schema));
+}
+
+// ---- workflow schemas ------------------------------------------------------------
+const knownSchema = (name: string | null | undefined) => !!name && get().schemas.some((s) => s.name === name);
+
+/** The schema a new change uses: the one chosen for this repo, else the project's, else the first. */
+export function defaultSchema(): string | null {
+  const { repo, projectSchema, schemas } = get();
+  const saved = repo ? ls.get(`schema:${repo}`) : null;
+  if (knownSchema(saved)) return saved;
+  if (knownSchema(projectSchema)) return projectSchema;
+  return schemas[0]?.name ?? null;
+}
+
+export function setDefaultSchema(name: string) {
+  const repo = get().repo;
+  if (repo) ls.set(`schema:${repo}`, name);
+}
+
+/** Install Studio's bundled schemas on this machine (user schema dir), then reload the list. */
+export async function installWorkflowSchemas(force = false) {
+  const repo = get().repo;
+  if (!repo) return null;
+  const r = await guard(api.installSchemas(repo, force));
+  if (!r) return null;
+  await loadChanges();
+  const conflicts = r.installed.filter((s) => s.status === 'conflict');
+  toast(conflicts.length
+    ? `${conflicts.length} schema${conflicts.length === 1 ? '' : 's'} already exist there with local changes; nothing was overwritten.`
+    : `Workflow schemas are ready in ${r.target}`);
+  return r;
+}
+
+/** Point a change without artifacts at another schema. */
+export async function changeChangeSchema(change: string, schema: string): Promise<boolean> {
+  const repo = get().repo;
+  if (!repo) return false;
+  const r = await guard(api.changeSchema(repo, change, schema));
+  if (!r) return false;
+  toast(`${change} now uses the ${schema} schema`);
+  await loadChanges();
+  return true;
+}
+
+// TODO markers → tasks.md, for hybrid schemas. The server decides whether this
+// change uses one and refuses while the agent is busy, so calling it is cheap.
+let syncing = false;
+export async function syncTasks() {
+  const { repo, change } = get();
+  if (!repo || !change || syncing) return;
+  syncing = true;
+  try {
+    const r = await api.syncTasks(repo, change).catch(() => null);
+    if (r?.changed && get().repo === repo && get().change === change) {
+      await loadChanges();
+      await reloadFile();
+    }
+  } finally { syncing = false; }
 }
 
 export async function initRepo() {
@@ -267,7 +335,10 @@ export async function loadChanges() {
   loadGit();
   const r = await guard(api.changes(repo));
   if (!r || get().repo !== repo) return;
-  set({ changes: r.active, archived: r.archived, specs: r.specs, workflows: r.workflows, reviewInRepo: r.reviewInRepo, changesLoaded: true });
+  set({
+    changes: r.active, archived: r.archived, specs: r.specs, workflows: r.workflows, reviewInRepo: r.reviewInRepo,
+    schemas: r.schemas, projectSchema: r.projectSchema, openspecVersion: r.openspecVersion, bundledInstalled: r.bundledInstalled, changesLoaded: true,
+  });
   const { browse } = get();
   if (browse?.kind === 'spec' && !r.specs.some((x) => x.name === browse.name)) set({ browse: null, content: '' });
   if (browse?.kind === 'archived' && !r.archived.includes(browse.name)) set({ browse: null, content: '' });
@@ -315,6 +386,8 @@ export async function openChange(name: string, file?: string) {
   const c = get().changes.find((x) => x.name === name);
   set({ browse: null, change: name, file: file ?? c?.files[0] ?? null, content: '', focusComment: null });
   await Promise.all([reloadFile(), loadReview(), loadGit()]);
+  // a human's TODO markers may have turned into task progress since the last look
+  await syncTasks();
 }
 
 export async function openFile(file: string) {

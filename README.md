@@ -20,7 +20,9 @@ and archived by Claude Code (Sonnet 5.5), well under a dollar in tokens.</sub>
 [The screen](#the-screen) ·
 [Walkthrough](#walkthrough-from-an-empty-folder-to-an-archived-change) ·
 [Reviewing in depth](#reviewing-in-depth) ·
+[Workflow schemas](#workflow-schemas) ·
 [The agent panel](#the-agent-panel) ·
+[Branches and commits](#branches-and-commits) ·
 [Reference](#reference) ·
 [Configuration](#configuration) ·
 [Agents](#agents) ·
@@ -52,6 +54,9 @@ Without Studio, all of this happens through slash commands typed into an agent's
 
 ### What Studio adds
 - **Buttons instead of commands.** Every lifecycle step is a button; Studio knows each agent's command syntax.
+- **A schema per change.** Pick the terse `general-sdlc-schema`, the `hybrid-sdlc-schema` where the agent leaves TODO
+  hints and you write the code, OpenSpec's `spec-driven`, or any schema installed later (see
+  [Workflow schemas](#workflow-schemas)).
 - **A board of changes.** Changes are grouped by stage (Drafting, In review, Ready to build, Building, Done), each with
   its artifacts and task progress, and one obvious next action.
 - **Document review like Google Docs.** Select text and comment, or react to a paragraph with one click. Comments stay
@@ -96,7 +101,8 @@ Browser (React) ⇄ WebSocket/REST ⇄ Node server ⇄ ACP over stdio ⇄ agent 
 ---
 
 ## Quick start
-You need **Node.js ≥ 22.20** (required by OpenSpec 2.x) and git.
+You need **Node.js ≥ 22.20**, **OpenSpec 2.x** (`openspec --version`) and git. Studio does not support OpenSpec 1.x: with a
+1.x CLI installed, the middle pane says so and lifecycle actions are refused until it is upgraded.
 
 ```bash
 # 1. OpenSpec CLI
@@ -114,9 +120,10 @@ Then open the repo menu → **Add folder…** and pick the folder that holds you
 repo up to 4 levels inside it. Folders are saved in `~/.openspec-studio/config.json`; add as many as you like.
 
 `openspec-studio --port 4000` picks another port; `openspec-studio --help` lists the options. Update with
-`npm install -g openspec-studio@latest`; your folders, comments and sessions stay in `~/.openspec-studio`. Studio tells
-you when there is a new version: a line at startup, and **Studio x.y.z available** at the bottom left (click it to copy
-the update command; × hides it until the next version).
+`npm install -g openspec-studio@latest` (from a clone: `git pull && npm install && npm run build`); your folders,
+comments and sessions stay in `~/.openspec-studio`. Studio tells you when there is a new version: a line at startup,
+and **Studio x.y.z available** at the bottom left (click it to copy the update command; × hides it until the next
+version).
 
 Want to try it without touching a real repo? `openspec-studio demo-repo ~/studio-demo --tools claude` creates a small
 demo repo with one change ready for review (see [Making a tutorial or demo](#making-a-tutorial-or-demo)).
@@ -148,7 +155,9 @@ the right.
 | **Right: agent panel** | Agent picker and status, session options (mode, model, …), the live transcript, pinned decisions waiting for you, and a chat box. |
 
 When the document column gets narrow (window under about 1440 px wide), margin comments move into a **Notes** block
-above the document. The theme toggle at the bottom left cycles **system → light → dark**.
+above the document. The divider on the left edge of the agent column resizes the chat by dragging it (300–900 px wide;
+the document keeps at least 480 px); the chosen width is remembered in the browser. The theme toggle at the bottom left
+cycles **system → light → dark**.
 
 ---
 
@@ -174,18 +183,19 @@ then marked **partial**; add a more specific folder in that case.
 ### 2. Pick a repo
 Open the **Repository** menu at the top left. Repos are grouped under their folder; type in **Filter…** to narrow the
 list, **⟳** rescans the folders, and **×** next to a folder removes it from Studio (nothing is deleted on disk). A green
-dot marks repos where an agent is connected. Studio remembers the last repo and reopens it next time.
+dot marks repos that have an agent session (it stays when the agent stops or fails). The list is also rescanned in the
+background when it is more than five minutes old. Studio remembers the last repo and reopens it next time.
 
 ### 3. Initialize OpenSpec (once per repo)
 If the repo has no `openspec/` folder, the middle pane shows *"Set up OpenSpec in this repo"*. Choose the agent you will
-use (CodeBuddy, Claude Code, Codex) and click **Initialize OpenSpec**. This runs `openspec init --tools <agent> --scope project`, which
+use (CodeBuddy, Claude Code, Codex, opencode) and click **Initialize OpenSpec**. This runs `openspec init --tools <agent> --scope project`, which
 creates `openspec/` and installs shared workflow skills in `.agents/skills/` (with agent-specific links where needed). The
 command's output appears in the agent panel. If an agent session was already running, Studio starts a fresh one so the
 agent picks up the new skills.
 
-Studio checks the installed CLI before initializing: older OpenSpec versions that do not support `--scope` receive
-`openspec init --tools <agent>` instead. For existing repos, Studio uses legacy `/opsx:*` or `/opsx-*` commands when
-those are installed, and OpenSpec 2.x skill names when shared skills are installed.
+Studio asks for OpenSpec 2.x before running anything: `openspec --version` must report 2.x, otherwise it prints the upgrade
+command instead of a half-working workflow. The workflow a change follows is a schema (see
+[Workflow schemas](#workflow-schemas)); the Initialize screen installs the skills for the agent you pick.
 
 ### 4. Connect the agent
 In the right panel, pick the agent from the dropdown next to its name, then click **Connect**. The badge goes
@@ -223,7 +233,9 @@ button. Within a stage the newest change comes first; with four or more changes 
 ![A reviewed change under Ready to build, with its next task and the Build it button](docs/ready-to-build.png)
 
 A shield mark with a number on a card means `openspec validate` found problems in the change (see
-[Checks on the open change](#checks-on-the-open-change)).
+[Checks on the open change](#checks-on-the-open-change)). A change using a handoff schema
+([hybrid](#workflow-schemas)) shows a **handoff** note and its build button reads **Write hints**: apply leaves TODO
+markers for you instead of code.
 
 The **⋯** menu on each card offers every step at any time: **Open for review**, **Explore with agent**, **Check
 coherence** (the update workflow: the agent makes the artifacts consistent with each other), **Build (apply)**, **Verify
@@ -385,6 +397,49 @@ document"* and moves to the Notes block.
 
 ---
 
+## Workflow schemas
+
+OpenSpec 2.x decides how a change is planned with a **schema**: which artifacts a change gets, in what order, the
+instructions the agent receives for each, and what `apply` means. Studio reads schemas from OpenSpec, so any schema you
+add later appears without a Studio update.
+
+| copy | where | wins |
+|---|---|---|
+| project | `openspec/schemas/<name>/` (commit it) | first |
+| machine | `~/.local/share/openspec/schemas/` — `%LOCALAPPDATA%\openspec\schemas` on Windows, `$XDG_DATA_HOME` respected | second |
+| package | the CLI's own schemas (`spec-driven`) | last |
+
+Studio bundles two schemas and installs them into the machine folder (**New change → ⟳**):
+
+- **`general-sdlc-schema`** — the terse workflow. `proposal.md` is a one-page document a human decides on: why, what
+  changes (breaking changes and their migration included), impact and consequences, out of scope, open questions. It is
+  the only planning file a reviewer must read. Specs, design and tasks are written for the agent: detailed where it
+  matters and never restating each other.
+- **`hybrid-sdlc-schema`** — the same planning, but `apply` does not write code. The agent leaves one marker block per
+  task in the files a human has to edit:
+
+```
+// TODO-TASK[add-hello-endpoint/1.2] open — register the route
+// why: the handler exists but nothing calls it
+// do: import the handler, add it to the route table
+// suggested: app.get('/hello', hello)
+// refs: specs/greeting/spec.md, tasks.md#1.2
+// mark done: change "open" to "done"
+```
+
+You write the code there and change `open` to `done`. Studio scans the repo when a change opens, when the window
+regains focus, and after an apply turn; every task whose markers are all `done` is ticked in `tasks.md`. It only ever
+ticks (a marker going back to `open` is reported, never unticks), and never writes while the agent is working. So
+`openspec status`, the stage and archive keep working while the coding stays yours.
+
+The New change dialog lists whatever `openspec schemas --json` returns. The choice is stored per repo in Studio's
+config, and the agent is told to create the change with `--schema <name>`. A change can switch schema from its header
+while it has no artifacts (`.openspec.yaml` is rewritten); after that the schema is fixed, because OpenSpec records it
+in the change. A copy already installed on the machine that differs from the bundled one is kept as it is (the notice says
+`conflict`); delete or rename that folder to take the bundled version.
+
+---
+
 ## Branches and commits
 Studio never runs git on its own: the agent works on whatever branch is checked out, and nothing is committed until you
 commit it. It shows where you are and offers two actions, each one a button you click and confirm.
@@ -432,8 +487,9 @@ lives outside the repo anyway, nor your agent's local settings (e.g. `.claude/se
 - **Status badge**: Starting · Ready · Working (with an elapsed timer) · Stopped · Error.
 - **Stop**: cancels the current turn (only while working).
 - **⏻ menu**: **New session** (start fresh instead of resuming) and **Disconnect agent**.
-- **Session options**: whatever the agent offers, as dropdowns, e.g. *Mode* (how much the agent may do without
-  asking), *Model*, *Effort*. Changes apply to the running session.
+- **Session options**: the agent's dropdown options, e.g. *Mode* (how much the agent may do without asking), *Model*,
+  *Effort*. Changes apply to the running session. (Options the agent offers as on/off switches are not shown in this
+  panel.)
 
 ### Transcript
 In order of appearance:
@@ -476,6 +532,7 @@ Studio shows what the agent reports over ACP and nothing it has to guess:
 | Claude Code | yes | yes (USD) | yes |
 | Codex | yes | no | yes |
 | CodeBuddy | yes | no (it reports credits in its own format) | yes (input, cache read, output, thinking; no cache write) |
+| opencode | as its ACP adapter reports it | as reported | as reported |
 
 CodeBuddy does not put usage on the turn itself; it reports each model request in `usage_update` (`_meta.usage`).
 Studio adds those up for the turn, counting each request once. Its context gauge is CodeBuddy's own estimate of what
@@ -500,6 +557,7 @@ totals of the current session.
 | comment editor | Ctrl/Cmd+Enter save · Esc cancel |
 | New change dialog | Ctrl/Cmd+Enter submit |
 | folder dialog | Enter opens the typed path · double-click copies a folder's path into the box |
+| agent panel divider | drag to resize the chat · ←/→ (Shift for bigger steps) · double-click resets |
 | chat box | Enter send · Shift+Enter new line |
 
 ### Live updates and reconnecting
@@ -517,12 +575,15 @@ totals of the current session.
 | `~/.openspec-studio/config.json` | the folders you added |
 | `~/.openspec-studio/agents.json` | your custom agents (optional, you write it) |
 | `~/.openspec-studio/update-check.json` | the newest version on npm and when it was checked (once a day) |
-| your repo | Nothing by default. With **Keep review history** on: `.studio-review.json` in each reviewed change folder. `openspec init` (when you click Initialize) and the agent write there too. Git changes only when you click **Create branch** or **Commit**. |
+| your machine's schema folder | the bundled workflow schemas, when you install them (**New change → ⟳**) |
+| your repo | Nothing by default. With **Keep review history** on: `.studio-review.json` in each reviewed change folder. For a hybrid change, Studio ticks `tasks.md` from the TODO markers. `openspec init` (when you click Initialize) and the agent write there too. Git changes only when you click **Create branch** or **Commit**. |
 
 ### Limits
 - Files larger than 2 MB (`MAX_DOC_BYTES`) are not opened or snapshotted.
 - The event log keeps about the last 5000 events per repo; the page shows the last 2000.
 - The folder browser shows the first 400 sub-folders; type a path to go further.
+- The TODO-marker scan skips `.git`, `node_modules`, build folders, `openspec/`, hidden folders and files over 1 MB, and
+  stops after about three seconds on a very large repo.
 
 ---
 
@@ -548,11 +609,11 @@ All optional, as environment variables:
 | id | how it runs | login | OpenSpec invocation |
 |---|---|---|---|
 | codebuddy | `codebuddy --acp` | run `codebuddy` once and sign in | `/openspec-<skill>` |
-| claude | `npx @agentclientprotocol/claude-agent-acp` | sign in to Claude Code (`claude`), or set `ANTHROPIC_API_KEY` | `/openspec-<skill>` |
-| codex | `npx @agentclientprotocol/codex-acp` | `codex login`, or set `OPENAI_API_KEY` | `$openspec-<skill>` |
+| claude | `npx -y @agentclientprotocol/claude-agent-acp@0.100.0` | sign in to Claude Code (`claude`), or set `ANTHROPIC_API_KEY` | `/openspec-<skill>` |
+| codex | `npx -y @agentclientprotocol/codex-acp@2.5.0` | `codex login`, or set `OPENAI_API_KEY` | `$openspec-<skill>` |
 | opencode | `opencode acp` | `opencode auth login` if your provider needs a key. Pick the model (e.g. `opencode/big-pickle`) in the agent panel | `/openspec-<skill>` |
 
-The Claude and Codex adapters are downloaded by `npx` the first time you connect, so that first start takes a while.
+The Claude and Codex adapters (pinned to the versions above) are downloaded by `npx` the first time you connect, so that first start takes a while.
 opencode is started from your own install (`opencode` on the PATH). Its model is one of the options in the agent panel, the same as CodeBuddy's.
 
 How the buttons map to OpenSpec workflows:
@@ -572,6 +633,7 @@ Add or override agents in `~/.openspec-studio/agents.json`:
 ```
 `style` is `slash`, `skill`, or a template like `"/my:{action} {args}"` (`{skill}` is also available). `openspecTool`
 is the value passed to `openspec init --tools`; leave it out and the agent is not offered on the Initialize screen.
+An optional `env` object (`{ "env": { "MY_FLAG": "1" } }`) adds environment variables for that agent's process.
 Changes to the file apply without a restart. Any agent that speaks ACP over stdio works.
 
 Behind a corporate proxy: Studio copies lowercase `http_proxy` / `https_proxy` / `no_proxy` to their uppercase names
@@ -684,6 +746,15 @@ reports are welcome.
 - **A repo is missing from the list.** It must contain `.git` or `openspec/` and be at most 4 levels below an added
   folder (`REPO_SCAN_DEPTH`). Use **⟳** in the repo menu to rescan; a folder marked **partial** was too large to scan
   fully.
+- **"OpenSpec 2.x is required".** Studio refuses lifecycle actions when `openspec --version` is 1.x. Run
+  `npm install -g @fission-ai/openspec@latest`, check `openspec --version`, then reload Studio.
+- **The New change dialog lists no schema, or a new one is missing.** Schemas come from `openspec schemas`; after
+  adding a folder under `openspec/schemas/` open the dialog again (the CLI cache follows the files). When Studio's
+  `general-sdlc-schema` and `hybrid-sdlc-schema` are not installed, the dialog shows an **Install Studio schemas**
+  button; ⟳ next to the list reinstalls and re-reads them.
+- **A hybrid change's tasks do not tick.** Every task needs at least one `TODO-TASK[<change>/<id>]` marker with its
+  state changed from `open` to `done`; Studio only ticks when all markers for that task are done, and only while the
+  agent is idle. Markers inside `openspec/`, hidden folders, dependencies and build folders are not scanned.
 - **`npm install` prints `install-scripts` warnings.** Newer npm versions ask before running install scripts; Studio
   works without them, so they can be ignored.
 
@@ -711,7 +782,9 @@ npm run demo-repo -- <folder> [--tools <agent>]   # disposable demo repo
 
 Project layout:
 ```
-server/src/   index.ts (HTTP + WebSocket), acp/hub.ts (agent sessions), openspec.ts (CLI), review/ (rounds, prompt,
+schemas/      the workflow schemas Studio bundles: general-sdlc-schema and hybrid-sdlc-schema
+server/src/   index.ts (HTTP + WebSocket), acp/hub.ts (agent sessions), openspec.ts (CLI), workflows.ts (schema
+              discovery, install, per-change schema), tasks/ (TODO markers → tasks.md), review/ (rounds, prompt,
               result parser), workspace.ts (folders, repo scan), db.ts (SQLite), schemas.ts (request validation),
               security.ts (Host/Origin/CSRF), agents.ts (built-in + agents.json)
 web/src/      store.ts (state + socket), panes/ (RepoRail, DocReview, AgentPanel, Folders), review/ (comments,
@@ -721,8 +794,9 @@ scripts/      dev.mjs (dev launcher), demo-repo.mjs
 ```
 
 Server tests cover comment anchoring, the review prompt and `review-result` parser, review rounds, request schemas,
-custom agents, the path sandbox, the Host/Origin/CSRF checks, and workspace folders (scan, sandbox, data migration).
-Web tests cover the transcript fold and the document text model (under jsdom).
+custom agents, the path sandbox, the Host/Origin/CSRF checks, workspace folders (scan, sandbox, data migration),
+workflow-schema discovery and installation, and the TODO-marker sync. Web tests cover the transcript fold, the document
+text model (under jsdom) and the per-repo schema choice.
 
 CI runs lint, typecheck, tests and the build on Linux and Windows (Node 22 and 24) for every push to `main` and every
 pull request. Lint warnings (mostly accessibility) are a known backlog and don't fail the build; errors do.

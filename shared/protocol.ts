@@ -80,12 +80,44 @@ export interface ChangeSummary {
   files: string[]; // markdown files relative to the change dir
   stage: ChangeStage;
   openComments: number;
+  /** the workflow schema the change was created with (from .openspec.yaml) */
+  schema: string | null;
+  /** the schema's apply hands the coding to a human (Studio writes/reads TODO markers) */
+  handoff: boolean;
+  /** nothing written yet: the schema may still be switched */
+  canRetarget: boolean;
   /** `openspec validate` result; null when the CLI gave no answer */
   validation: ChangeValidation | null;
   /** artifacts written before something they depend on changed */
   stale: StaleArtifact[];
   /** the first unchecked task in tasks.md, e.g. "1.2 Register the route"; null when none */
   nextTask: string | null;
+}
+
+/** A workflow schema OpenSpec knows about (openspec schemas --json). */
+export interface WorkflowSchema {
+  name: string;
+  description: string;
+  artifacts: string[];
+  /** project | user | package */
+  source: string;
+  /** Studio behaviour declared by x-studio-kind in schema.yaml, e.g. "handoff" */
+  kind: string | null;
+}
+
+/** Result of installing Studio's bundled schemas into the user schema dir. */
+export interface SchemasInstall {
+  target: string;
+  installed: { name: string; status: 'added' | 'updated' | 'unchanged' | 'conflict' }[];
+  validation: { name: string; ok: boolean; output: string }[];
+}
+
+/** Result of turning TODO markers into tasks.md checkboxes. */
+export interface TaskSync {
+  state: 'changed' | 'done' | 'skipped' | 'busy' | 'not-handoff' | 'no-tasks';
+  changed: number;
+  tasks: number;
+  markers: number;
 }
 
 /** `id` (e.g. "tasks") may be out of date: `because` (e.g. ["proposal"]) changed after it was written. */

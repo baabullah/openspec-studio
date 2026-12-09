@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import type { CommentKind, ReviewComment } from '../../../shared/protocol.ts';
 import { locate } from '../../../shared/anchor.ts';
-import { createChangeBranch, initRepo, openAddFolder, openFile, review, sendPrompt, setAgent, useStore } from '../store.ts';
+import { createChangeBranch, changeChangeSchema, initRepo, openAddFolder, openFile, review, sendPrompt, setAgent, useStore } from '../store.ts';
 import { CommitButton } from './GitActions.tsx';
 import { Badge, Button, cx, Dialog, Spinner } from '../lib/ui.tsx';
 import { CommentCard } from '../review/CommentCard.tsx';
@@ -361,8 +361,10 @@ function BranchBanner({ change }: { change: string }) {
 
 // ---- pane ---------------------------------------------------------------------------
 export function DocReview() {
-  const { repo, repos, roots, reposLoaded, changes, change, file, rounds, agents, agent, comments, browse, specs, content } = useStore();
+  const { repo, repos, roots, reposLoaded, changes, change, file, rounds, agents, agent, comments, browse, specs, content, schemas, openspecVersion } = useStore();
   const [general, setGeneral] = useState<'doc' | 'change' | null>(null);
+  const [schemaOpen, setSchemaOpen] = useState(false);
+  const v1 = !!openspecVersion && Number(openspecVersion.split('.')[0]) < 2;
   const repoInfo = repos.find((r) => r.id === repo);
   const c = changes.find((x) => x.name === change);
   const lastDone = rounds.find((r) => r.status === 'done');
@@ -403,7 +405,7 @@ export function DocReview() {
 
   if (browse?.kind === 'archived') return <ArchivedView name={browse.name} file={browse.file} data={browse.data} />;
 
-  if (!c) return <Empty icon={<FileText size={28} />} title="Nothing open" text={!useStore.getState().changesLoaded ? 'Loading changes…' : changes.length ? 'Pick a change on the left to review it.' : 'Start with “New change” on the left. The agent drafts the proposal, specs, design and tasks for you to review.'} />;
+  if (!c) return <Empty icon={<FileText size={28} />} title="Nothing open" text={!useStore.getState().changesLoaded ? 'Loading changes…' : changes.length ? 'Pick a change on the left to review it.' : 'Start with “New change” on the left. The agent drafts the change for you to review.'} />;
 
   const tasksDone = c.totalTasks > 0 ? `${c.completedTasks}/${c.totalTasks}` : null;
   const tabs = [...c.files, ...(rounds.some((r) => r.status === 'done') ? [CHANGES_TAB] : [])];
@@ -412,12 +414,24 @@ export function DocReview() {
 
   return (
     <main className="flex h-full min-h-0 flex-col bg-bg">
+      {v1 && (
+        <div className="border-b border-bad/30 bg-bad-soft px-6 py-2 text-[12.5px] text-bad">
+          OpenSpec {openspecVersion} is installed. Studio needs OpenSpec 2.x: run{' '}
+          <code className="rounded bg-surface px-1 font-mono text-[11.5px]">npm install -g @fission-ai/openspec@latest</code>, then reload.
+        </div>
+      )}
       <header className="border-b border-line bg-surface px-6 pt-3">
         <div className="flex items-center gap-3">
           <h1 className="truncate text-[17px] font-semibold tracking-tight">{c.name}</h1>
           {tasksDone && <Badge tone="ok"><ListTodo size={12} /> {tasksDone} tasks</Badge>}
           {c.openComments > 0 && <Badge tone="warn">{c.openComments} open comments</Badge>}
-          <span className="ml-auto shrink-0">
+          {c.schema && <span title="Workflow schema recorded in .openspec.yaml"><Badge tone="info">{c.schema}</Badge></span>}
+          {c.handoff && <span title="Apply writes TODO hints; a human writes the code"><Badge tone="warn">handoff</Badge></span>}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            {c.canRetarget && schemas.length > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => setSchemaOpen(true)}
+                title="This change has no artifacts yet, so its workflow schema can still change"><Layers size={13} /> Change schema</Button>
+            )}
             <CommitButton key={c.name} what={c.name}
               defaultMessage={c.stage === 'applying' || c.stage === 'done' ? `Update ${c.name} tasks and artifacts` : `Spec for ${c.name}: proposal, specs, design and tasks`} />
           </span>
@@ -454,6 +468,27 @@ export function DocReview() {
         <div className="[&>div]:w-full [&>div]:border-0 [&>div]:p-0 [&>div]:shadow-none">
           <Composer kind="comment" saveLabel="Add note" onCancel={() => setGeneral(null)}
             onSave={(kind, body) => { review.add({ repo, change: c.name, file: general === 'change' ? null : file, anchor: null, kind, body }); setGeneral(null); }} />
+        </div>
+      </Dialog>
+
+      <Dialog open={schemaOpen} onClose={() => setSchemaOpen(false)} title={`Workflow schema for ${c.name}`}>
+        <p className="mb-2 text-[12.5px] text-muted">
+          This change has no artifacts yet, so it can still switch schema. The schema decides which artifacts the
+          agent drafts and how apply works.
+        </p>
+        <div className="space-y-1">
+          {schemas.map((s) => (
+            <button key={s.name} type="button"
+              onClick={async () => { if (await changeChangeSchema(c.name, s.name)) setSchemaOpen(false); }}
+              className={cx('flex w-full flex-col rounded-lg border px-2.5 py-1.5 text-left',
+                s.name === c.schema ? 'border-accent bg-accent-soft' : 'border-line hover:border-line-strong')}>
+              <span className="text-[13px] font-medium">
+                {s.name}
+                {s.kind === 'handoff' && <span className="ml-1.5 text-[11px] text-warn">handoff</span>}
+              </span>
+              <span className="text-[11.5px] text-muted">{s.description}</span>
+            </button>
+          ))}
         </div>
       </Dialog>
     </main>
